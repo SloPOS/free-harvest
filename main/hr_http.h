@@ -84,4 +84,11 @@ void hr_http_set_tracker(const hr_phase_tracker_t *tr);
  */
 bool hr_http_control_enabled(void);
 
+/*
+ * Take the next command counter (persisted; see ctrl_next_seq in hr_http.c).
+ * 0 if it could not be persisted, in which case nothing may be sent. For
+ * MQTT, whose recipe commands carry the same counter as the web UI's.
+ */
+uint32_t hr_http_next_seq(void);
+
 #endif /* HR_HTTP_H */
