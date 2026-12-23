@@ -417,6 +417,16 @@ hrdryer/<id>/cmd          → send a command
 hrdryer/<id>/config/set   → set batch name
 ```
 
+A `cmd` payload is a bare verb (`REQSTAT`) or `VERB,args`. A field in double
+quotes is kept whole, commas included. Recipes load the same way, with the
+payload the recipe editor sends (this one only loads it; a start flag of `1`
+is refused, so start a batch from the recipe screen):
+
+```
+SENDCANDY,"<8 numbers>,<name>,0,"
+SENDCUSTOM,"<10 numbers>,<name>,0,"
+```
+
 <br clear="right">
 
 ---

@@ -1,6 +1,7 @@
 #include "hr_session.h"
 #include "hr_enc.h"
 #include "hr_files.h"
+#include "hr_recipe.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -620,7 +621,8 @@ bool hr_session_send_raw(hr_session_t *s, const char *frame)
  * The correct path is hr_recipe_build() + hr_session_send_raw(), which
  * validates the recipe, rejects names that collide with other verbs under the
  * dryer's substring matching, and emits the quoted form. /api/recipes/send and
- * /api/recipes/apply already use it.
+ * /api/recipes/apply already use it, and raw command paths reach it through
+ * hr_session_send_recipe().
  */
 static bool is_recipe_verb(const char *verb)
 {
@@ -651,24 +653,99 @@ bool hr_session_send_config(hr_session_t *s, const char *verb, const char *args)
          * args is a pre-formatted comma-separated field list. Append it as a
          * raw run of fields: split on ',' so each becomes a proper field
          * (preserving empties), which keeps the framing consistent.
+         *
+         * A field that opens with a quote runs to its closing quote, commas
+         * and all, and goes out whole. Splitting on every comma took a quoted
+         * field such as "a, b" apart into two unbalanced fragments, which the
+         * builder then refused for their stray quotes. There is no escape
+         * for a quote inside a quoted field on this wire; one that is not
+         * followed by a comma or the end refuses the frame.
          */
         const char *p = args;
         for (;;) {
-            const char *comma = strchr(p, ',');
-            if (comma == NULL) {
-                hr_build_str(&b, p);
-                break;
+            const char *end;
+            if (*p == '"') {
+                const char *close = strchr(p + 1, '"');
+                if (close == NULL || (close[1] != ',' && close[1] != '\0')) {
+                    return false; /* unterminated, or text after the quote */
+                }
+                end = close + 1;
+            } else {
+                end = strchr(p, ',');
+                if (end == NULL) {
+                    end = p + strlen(p);
+                }
             }
             char field[HR_MAX_FRAME];
-            size_t len = (size_t)(comma - p);
+            size_t len = (size_t)(end - p);
             if (len >= sizeof(field)) {
                 return false;
             }
             memcpy(field, p, len);
             field[len] = '\0';
             hr_build_str(&b, field);
-            p = comma + 1;
+            if (*end == '\0') {
+                break;
+            }
+            p = end + 1;
         }
     }
     return hr_session_send(s, &b);
+}
+
+/*
+ * A recipe typed into a raw command path - the MQTT command topic or the web
+ * raw-command box - as its verb and its quoted payload:
+ *
+ *     SENDCANDY  "4,70,140,150,160,300,7200,300,Peach Rings,0,"
+ *
+ * Rather than send the text on as given, it is read back into a recipe and
+ * rebuilt by hr_recipe_build(), the same builder the recipe editor uses. That
+ * keeps the payload quoted as one argument, applies the same name and range
+ * checks, and puts the adapter's own counter on the end.
+ *
+ * A payload with the start flag set is refused: starting a batch needs the
+ * confirmation and Ready-screen checks of /api/recipes/send, and a raw path
+ * has neither (MQTT has no PIN or dialog at all).
+ */
+bool hr_session_send_recipe(hr_session_t *s, const char *verb,
+                            const char *args, uint32_t (*next_counter)(void),
+                            const char **why)
+{
+    const char *reason = NULL;
+    hr_family_t fam = hr_recipe_family_of_verb(verb);
+    hr_recipe_t r;
+    bool start = false;
+    char frame[320];
+
+    if (fam == 0) {
+        reason = "not a recipe verb this adapter can build";
+    } else {
+        hr_recipe_err_t e = hr_recipe_parse(fam, args ? args : "", &r, &start);
+        if (e != HR_RECIPE_OK) {
+            reason = hr_recipe_err_str(e);
+        } else if (start) {
+            reason = "start flag set; start a batch from the recipe screen";
+        } else {
+            /* Only now, with a frame that will be sent: taking a counter
+             * costs a flash write, and a refused payload should not. */
+            uint32_t counter = next_counter ? next_counter() : 0;
+            if (counter == 0) {
+                reason = "could not persist the command counter";
+            } else if (hr_recipe_build(&r, false, counter, frame,
+                                       sizeof(frame)) == 0) {
+                reason = "build failed";
+            }
+        }
+    }
+    if (reason != NULL) {
+        if (why != NULL) {
+            *why = reason;
+        }
+        return false;
+    }
+    if (why != NULL) {
+        *why = "ok";
+    }
+    return hr_session_send_raw(s, frame);
 }

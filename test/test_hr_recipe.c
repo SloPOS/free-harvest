@@ -214,6 +214,115 @@ static void test_suggestion(void)
     CHECK_INT(hr_recipe_validate(&applied), HR_RECIPE_OK);
 }
 
+/*
+ * hr_recipe_parse() is the inverse of the quoted payload hr_recipe_build()
+ * writes. The raw command paths depend on it: they read a typed recipe back
+ * and rebuild it, so it must round-trip exactly and refuse anything it would
+ * otherwise have to guess at.
+ */
+static void test_parse_round_trips_the_builder(void)
+{
+    TEST_CASE("parse round-trips the builder");
+    hr_recipe_t r;
+    bool start = true;
+    char buf[320];
+
+    /* The captured candy payload, quoted as on the wire. */
+    CHECK_INT(hr_recipe_parse(HR_FAM_CANDY,
+                              "\"4,70,140,150,160,300,7200,300,CANDY,0,\"",
+                              &r, &start), HR_RECIPE_OK);
+    CHECK(!start);
+    CHECK(hr_recipe_build(&r, false, 35890, buf, sizeof(buf)) > 0);
+    CHECK_STR(buf, "SENDCANDY \"4,70,140,150,160,300,7200,300,CANDY,0,\" 35890");
+
+    /* Unquoted, no trailing comma, a space in the name, start flag set. */
+    CHECK_INT(hr_recipe_parse(HR_FAM_CUSTOM,
+                              "5,-10,31500,150,7200,500,1,100,54000,0,Peach Rings,1",
+                              &r, &start), HR_RECIPE_OK);
+    CHECK(start);
+    CHECK_STR(r.name, "Peach Rings");
+    CHECK_INT(r.num[HR_CUSTOM_FREEZE_TEMP], -10);
+    CHECK(hr_recipe_build(&r, true, 17637, buf, sizeof(buf)) > 0);
+    CHECK_STR(buf, "SENDCUSTOM \"5,-10,31500,150,7200,500,1,100,54000,0,"
+                   "Peach Rings,1,\" 17637");
+
+    /* Every fixture survives build -> parse -> build unchanged. */
+    hr_recipe_t fx[2] = {candy_fixture(), custom_fixture()};
+    for (int i = 0; i < 2; i++) {
+        char a[320], b[320];
+        CHECK(hr_recipe_build(&fx[i], false, 1, a, sizeof(a)) > 0);
+        const char *q = strchr(a, '"');
+        const char *q2 = q ? strrchr(a, '"') : NULL;
+        char payload[256] = {0};
+        if (q && q2 > q) {
+            memcpy(payload, q, (size_t)(q2 - q + 1));
+        }
+        CHECK_INT(hr_recipe_parse(fx[i].family, payload, &r, &start),
+                  HR_RECIPE_OK);
+        CHECK(hr_recipe_build(&r, false, 1, b, sizeof(b)) > 0);
+        CHECK_STR(b, a);
+    }
+}
+
+static void test_parse_refuses_what_it_cannot_read(void)
+{
+    TEST_CASE("parse refuses what it cannot read");
+    hr_recipe_t r;
+    bool start;
+    const char *ok = "4,70,140,150,160,300,7200,300,CANDY,0,";
+    CHECK_INT(hr_recipe_parse(HR_FAM_CANDY, ok, &r, &start), HR_RECIPE_OK);
+
+    /* empty payload, empty quoted payload, empty name */
+    CHECK(hr_recipe_parse(HR_FAM_CANDY, "", &r, &start) != HR_RECIPE_OK);
+    CHECK(hr_recipe_parse(HR_FAM_CANDY, "\"\"", &r, &start) != HR_RECIPE_OK);
+    CHECK_INT(hr_recipe_parse(HR_FAM_CANDY,
+                              "4,70,140,150,160,300,7200,300,,0,", &r, &start),
+              HR_RECIPE_BAD_NAME);
+    /* a quote inside, escaped or not: no escape exists on this wire */
+    CHECK(hr_recipe_parse(HR_FAM_CANDY,
+                          "\"4,70,140,150,160,300,7200,300,My \\\"Best\\\",0,\"",
+                          &r, &start) != HR_RECIPE_OK);
+    CHECK(hr_recipe_parse(HR_FAM_CANDY,
+                          "4,70,140,150,160,300,7200,300,My \"Best\",0,",
+                          &r, &start) != HR_RECIPE_OK);
+    /* a comma in the name shifts the flag: refused, not reshaped */
+    CHECK(hr_recipe_parse(HR_FAM_CANDY,
+                          "4,70,140,150,160,300,7200,300,Peas, carrots,0,",
+                          &r, &start) != HR_RECIPE_OK);
+    /* one quote only */
+    CHECK(hr_recipe_parse(HR_FAM_CANDY,
+                          "\"4,70,140,150,160,300,7200,300,CANDY,0,",
+                          &r, &start) != HR_RECIPE_OK);
+    /* too few / too many numerics, a non-number, a bad flag */
+    CHECK(hr_recipe_parse(HR_FAM_CANDY, "4,70,140,150,160,300,7200,CANDY,0,",
+                          &r, &start) != HR_RECIPE_OK);
+    CHECK(hr_recipe_parse(HR_FAM_CANDY,
+                          "4,70,140,150,160,300,7200,300,9,CANDY,0,",
+                          &r, &start) != HR_RECIPE_OK);
+    CHECK(hr_recipe_parse(HR_FAM_CANDY, "4,70,x,150,160,300,7200,300,CANDY,0,",
+                          &r, &start) != HR_RECIPE_OK);
+    CHECK(hr_recipe_parse(HR_FAM_CANDY,
+                          "4,70,140,150,160,300,7200,300,CANDY,2,",
+                          &r, &start) != HR_RECIPE_OK);
+    CHECK(hr_recipe_parse(HR_FAM_CANDY,
+                          "4,70,140,150,160,300,7200,300,CANDY,0,1,",
+                          &r, &start) != HR_RECIPE_OK);
+    /* out of int32 range, and the family byte disagreeing with the verb */
+    CHECK(hr_recipe_parse(HR_FAM_CANDY,
+                          "4,70,140,150,160,300,99999999999,300,CANDY,0,",
+                          &r, &start) != HR_RECIPE_OK);
+    CHECK(hr_recipe_parse(HR_FAM_CUSTOM, ok, &r, &start) != HR_RECIPE_OK);
+    /* the name checks still apply */
+    CHECK_INT(hr_recipe_parse(HR_FAM_CANDY,
+                              "4,70,140,150,160,300,7200,300,ADDED SUGAR,0,",
+                              &r, &start), HR_RECIPE_NAME_HAS_VERB);
+
+    CHECK_INT(hr_recipe_family_of_verb("SENDCANDY"), HR_FAM_CANDY);
+    CHECK_INT(hr_recipe_family_of_verb("SENDCUSTOM"), HR_FAM_CUSTOM);
+    CHECK_INT(hr_recipe_family_of_verb("SENDBATCH"), 0);
+    CHECK_INT(hr_recipe_family_of_verb(NULL), 0);
+}
+
 int main(void)
 {
     test_frames_match_the_captures();
@@ -223,5 +332,7 @@ int main(void)
     test_short_buffer_yields_nothing();
     test_extra_dry_is_learned_from_the_screen();
     test_suggestion();
+    test_parse_round_trips_the_builder();
+    test_parse_refuses_what_it_cannot_read();
     return TEST_REPORT();
 }
