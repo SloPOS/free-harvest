@@ -637,6 +637,21 @@ static bool is_recipe_verb(const char *verb)
     return false;
 }
 
+const char *hr_session_config_refusal(const char *verb, const char *args)
+{
+    /*
+     * A batch name with a comma is refused, quoted or not. SETBNAME has never
+     * been captured from the genuine app, and the dryer keeps names in
+     * comma-separated records (the recipe CSV, the batch-log header), where a
+     * comma could shift every column after it.
+     */
+    if (verb != NULL && args != NULL && strcmp(verb, "SETBNAME") == 0 &&
+        strchr(args, ',') != NULL) {
+        return "batch names cannot contain a comma";
+    }
+    return NULL;
+}
+
 bool hr_session_send_config(hr_session_t *s, const char *verb, const char *args)
 {
     hr_cmd_class_t cls = hr_cmd_classify(verb);
@@ -645,6 +660,9 @@ bool hr_session_send_config(hr_session_t *s, const char *verb, const char *args)
     }
     if (verb != NULL && is_recipe_verb(verb)) {
         return false; /* see is_recipe_verb - must go through hr_recipe */
+    }
+    if (hr_session_config_refusal(verb, args) != NULL) {
+        return false;
     }
     hr_builder_t b;
     hr_build_begin(&b, verb);

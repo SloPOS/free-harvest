@@ -1142,6 +1142,16 @@ static esp_err_t h_cmd(httpd_req_t *req)
         return send_json(req, "{\"ok\":true}", 11);
     }
 
+    const char *refusal = hr_session_config_refusal(verb, args);
+    if (refusal != NULL) {
+        ESP_LOGW(TAG, "web command %s refused: %s", verb, refusal);
+        char out[160];
+        int n = snprintf(out, sizeof(out), "{\"ok\":false,\"reason\":\"%s\"}",
+                         refusal);
+        httpd_resp_set_status(req, "400 Bad Request");
+        return send_json(req, out, n);
+    }
+
     /* send_config carries the args and re-checks the class itself, so the
      * allow-list stays enforced in the tested core rather than here. */
     bool ok = (args[0] != '\0')

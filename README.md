@@ -414,7 +414,7 @@ hrdryer/<id>/state        telemetry JSON   (retained)
 hrdryer/<id>/avail        online/offline   (retained, LWT)
 hrdryer/<id>/frame        raw frames
 hrdryer/<id>/cmd          → send a command
-hrdryer/<id>/config/set   → set batch name
+hrdryer/<id>/config/set   → set batch name (no commas)
 ```
 
 A `cmd` payload is a bare verb (`REQSTAT`) or `VERB,args`. A field in double

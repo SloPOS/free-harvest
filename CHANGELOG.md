@@ -10,6 +10,9 @@ sent this way are read back and rebuilt by the recipe editor's own builder, so
 the dryer gets the same frame the editor sends. A recipe with the start flag
 set is refused there: start a batch from the recipe screen. The frames are
 byte-identical to the editor's, but this path is untested on a real dryer.
+Batch names with a comma are refused, quoted or not, with a message saying so:
+the name command has never been captured from the genuine app, and the dryer
+keeps names in comma-separated records.
 
 ## v1.0.3
 

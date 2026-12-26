@@ -368,13 +368,21 @@ hr_cmd_class_t hr_cmd_classify(const char *verb);
 bool hr_session_send_safe(hr_session_t *s, const char *verb);
 
 /*
+ * Why hr_session_send_config() will not send these arguments, as text for the
+ * user, or NULL if there is no such objection. Today that is one rule: a batch
+ * name (SETBNAME) may not contain a comma, quoted or not.
+ */
+const char *hr_session_config_refusal(const char *verb, const char *args);
+
+/*
  * Send a command with a pre-formatted argument string (comma-separated fields,
  * no verb, no CR), allowed only if the verb classifies as HR_CMD_SAFE or
  * HR_CMD_CONFIG. `args` may be NULL/empty for verb-only. Refuses (sends
  * nothing, returns false) for UNKNOWN/hardware verbs, and for the recipe
  * verbs, which go through hr_session_send_recipe(). Fields go out
  * space-separated; a field written in double quotes is kept whole, commas
- * included. The frame sent is "VERB f1 f2 ...\r" (or "VERB\r").
+ * included. The frame sent is "VERB f1 f2 ...\r" (or "VERB\r"). Also refuses
+ * whatever hr_session_config_refusal() names a reason for.
  */
 bool hr_session_send_config(hr_session_t *s, const char *verb,
                             const char *args);

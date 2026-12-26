@@ -2339,8 +2339,12 @@ function addBatchNameField(){
   inp.id="cfbname";
   inp.maxLength=24;
   inp.placeholder="e.g. Strawberries";
+  var st=document.createElement("div");
+  st.id="cfbnamestatus";
+  st.setAttribute("role","alert");
   wrap.appendChild(lab);
   wrap.appendChild(inp);
+  wrap.appendChild(st);
   $("#cfbody").appendChild(wrap);
 }
 
@@ -2715,6 +2719,8 @@ $("#rawsend").addEventListener("click",()=>
 $("#bnamesave").addEventListener("click",async()=>{
   const v=$("#bname").value.trim();
   if(!v){ note($("#bnamestatus"),"Enter a name first","bad"); return; }
+  /* Refused in firmware too - see hr_session_config_refusal(). */
+  if(v.includes(",")){ note($("#bnamestatus"),"Batch names cannot contain a comma","bad"); return; }
   sendCmd("SETBNAME", v, $("#bnamestatus"));
 });
 $("#dryerreboot").addEventListener("click",async()=>{
@@ -3495,6 +3501,13 @@ $("#cfyes").addEventListener("click", async ()=>{
   const p = pendingAction;
   /* Read the name BEFORE closeConfirm() tears the dialog down. */
   const bname = $("#cfbname") ? $("#cfbname").value.trim() : "";
+  /* The firmware refuses a comma. Say so while the name can still be fixed,
+     rather than start an unnamed batch. */
+  if(bname.includes(",")){
+    note($("#cfbnamestatus"),"Batch names cannot contain a comma","bad");
+    $("#cfbname").focus();
+    return;
+  }
   closeConfirm();
   /*
    * Name first, then start. If naming fails the batch still starts - a run

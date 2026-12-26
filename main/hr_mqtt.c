@@ -295,6 +295,11 @@ static void handle_cmd(const char *topic, int topic_len, const char *data,
             ESP_LOGW(TAG, "MQTT SETBNAME refused: control is disabled");
             return;
         }
+        const char *refusal = hr_session_config_refusal("SETBNAME", buf);
+        if (refusal != NULL) {
+            ESP_LOGW(TAG, "MQTT SETBNAME '%s' refused: %s", buf, refusal);
+            return;
+        }
         bool ok = hr_session_send_config(s_session, "SETBNAME", buf);
         ESP_LOGI(TAG, "MQTT SETBNAME '%s' -> %s", buf, ok ? "sent" : "refused");
         return;
@@ -332,6 +337,11 @@ static void handle_cmd(const char *topic, int topic_len, const char *data,
                                          hr_http_next_seq, &why);
         ESP_LOGW(TAG, "MQTT recipe '%s' '%s' -> %s (%s)", verb,
                  args ? args : "", ok ? "sent" : "refused", why);
+        return;
+    }
+    const char *refusal = hr_session_config_refusal(verb, args);
+    if (refusal != NULL) {
+        ESP_LOGW(TAG, "MQTT cmd '%s' args '%s' refused: %s", verb, args, refusal);
         return;
     }
     bool ok = hr_session_send_config(s_session, verb, args);

@@ -986,6 +986,37 @@ static void test_quoted_fields_survive_the_generic_path(void)
     CHECK_INT(log.frames, 0);
 }
 
+static void test_batch_names_with_commas_are_refused(void)
+{
+    /*
+     * SETBNAME has never been captured from the genuine app, and the dryer
+     * keeps names in comma-separated records, so a comma could shift every
+     * column after it. Refused quoted or not, with a reason to show the user.
+     */
+    TEST_CASE("batch names with commas are refused");
+    tx_log_t log = {0};
+    hr_session_t s;
+    hr_session_init(&s, tx_capture, &log);
+
+    static const char *const bad[] = {
+        "Peas, carrots", "\"Peas, carrots\"", "Peas,carrots", ",",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(!hr_session_send_config(&s, "SETBNAME", bad[i]));
+        const char *why = hr_session_config_refusal("SETBNAME", bad[i]);
+        CHECK(why != NULL);
+        CHECK_STR(why ? why : "", "batch names cannot contain a comma");
+    }
+    CHECK_INT(log.frames, 0);
+
+    /* No comma, no objection; and the rule is for batch names only. */
+    CHECK(hr_session_config_refusal("SETBNAME", "Peas and carrots") == NULL);
+    CHECK(hr_session_config_refusal("SETBNAME", NULL) == NULL);
+    CHECK(hr_session_config_refusal("SETPREF", "1,2") == NULL);
+    CHECK(hr_session_send_config(&s, "SETBNAME", "Peas and carrots"));
+    CHECK_STR(log.buf, "SETBNAME \"Peas and carrots\"\r");
+}
+
 /*
  * A stand-in for the adapter's persisted counter, counting how often it is
  * taken: a refused payload must not cost a counter (an NVS write on the
@@ -1157,6 +1188,7 @@ int main(void)
     test_recipe_verbs_refused_on_generic_path();
     test_quoted_fields_survive_the_generic_path();
     test_recipes_survive_both_raw_paths();
+    test_batch_names_with_commas_are_refused();
     test_raw_recipe_numbers_are_normalised();
     test_heartbeat_is_only_state();
     test_compat_644170_reasks_until_answered();
