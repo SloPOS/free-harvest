@@ -272,6 +272,18 @@ whatever the dryer is doing right now.
 | ![Idle](docs/img/dashboard-controls.png) | ![Freezing](docs/img/dashboard-freezing.png) | ![Drying](docs/img/dashboard-drying.png) | ![Complete](docs/img/dashboard-complete.png) |
 | Start a batch, or open a recipe | % frozen + estimated time to 100% | Live vacuum in microns, phase timer, End Batch | Defrost, warm trays, or add two more hours |
 
+### Open it like an app
+
+The page can run in its own window, without the browser's address bar:
+
+- **iPhone / iPad:** Safari → Share → **Add to Home Screen**.
+- **Desktop Chrome, Edge and similar:** look in the browser menu for **Install
+  page as app** or **Create shortcut** (tick *Open as window*).
+- **Android Chrome:** adds a home-screen shortcut that still opens in the browser.
+  Android only installs apps from HTTPS pages, and the adapter serves plain HTTP.
+
+It still needs the adapter: away from your network, the app has nothing to show.
+
 ### Batch setup
 
 Pressing **Candy Setup** or **Custom Setup** moves the dryer to its configuration
