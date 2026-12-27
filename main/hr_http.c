@@ -36,8 +36,8 @@
 static const char *TAG = "hr_http";
 
 /* Embedded single-page UI (see main/www/index.html). */
-extern const uint8_t index_html_start[] asm("_binary_index_html_start");
-extern const uint8_t index_html_end[] asm("_binary_index_html_end");
+extern const uint8_t index_html_gz_start[] asm("_binary_index_html_gz_start");
+extern const uint8_t index_html_gz_end[] asm("_binary_index_html_gz_end");
 
 /* Phase artwork shown inside the progress ring (see main/www/img). */
 extern const uint8_t idle_png_start[] asm("_binary_idle_png_start");
@@ -177,9 +177,15 @@ static union {
 /* -------------------------------------------------------------------- */
 static esp_err_t h_root(httpd_req_t *req)
 {
+    /*
+     * Only the compressed page is stored: a third of the size to push over a
+     * weak Wi-Fi link, and less flash. Every browser accepts gzip, so there is
+     * no plain copy to fall back to; from a shell use curl --compressed.
+     */
     httpd_resp_set_type(req, "text/html");
-    return httpd_resp_send(req, (const char *)index_html_start,
-                           index_html_end - index_html_start - 1);
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, (const char *)index_html_gz_start,
+                           index_html_gz_end - index_html_gz_start);
 }
 
 /* -------------------------------------------------------------------- */
