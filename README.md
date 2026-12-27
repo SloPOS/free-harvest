@@ -32,7 +32,7 @@ Stop by our discord and say hey: https://discord.gg/KphHBYh9KC
 >
 > **There is nothing to switch on.** The adapter reads the dryer's build from
 > its `UID` reply and enables the encoded handshake by itself the first time it
-> sees `6.0.644170`, then re-introduces itself so the machine starts answering.
+> sees build `644170` or later (`6.3.667160` is confirmed to need it), then re-introduces itself so the machine starts answering.
 > A plaintext dryer is never touched, and the decoder only ever runs on a real
 > encoded frame. The toggle is still there in Settings → Debug (or
 > `POST /api/compat compat644170=1`) if it ever gets that wrong — and a choice

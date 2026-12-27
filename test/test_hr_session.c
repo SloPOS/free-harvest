@@ -935,8 +935,28 @@ static void test_encoded_frames_decode_into_the_plaintext_path(void)
               "STAT,1,0,0,0,70,760000,0,0,0,Auto,0,0,0,0,0,0,0,,");
 }
 
+static void test_fw_version_selects_the_handshake(void)
+{
+    TEST_CASE("the dryer's build number selects the tagged handshake");
+    CHECK(hr_session_fw_needs_compat("6.0.644170"));
+    CHECK(hr_session_fw_needs_compat("6.3.667160")); /* seen on a live dryer */
+    CHECK(hr_session_fw_needs_compat("6.5.644170"));
+
+    CHECK(!hr_session_fw_needs_compat("6.0.641041")); /* plaintext */
+    CHECK(!hr_session_fw_needs_compat("6.4.641041"));
+    CHECK(!hr_session_fw_needs_compat("6.0.644169"));
+
+    CHECK(!hr_session_fw_needs_compat(NULL));
+    CHECK(!hr_session_fw_needs_compat(""));
+    CHECK(!hr_session_fw_needs_compat("6.5"));
+    CHECK(!hr_session_fw_needs_compat("667160"));
+    CHECK(!hr_session_fw_needs_compat("5.0.667160"));
+    CHECK(!hr_session_fw_needs_compat("6.0.644170x"));
+}
+
 int main(void)
 {
+    test_fw_version_selects_the_handshake();
     test_encoded_frames_decode_into_the_plaintext_path();
     test_encoded_frames_keep_the_link_up();
     test_encoded_partial_is_stale_like_any_other();
