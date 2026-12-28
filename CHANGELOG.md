@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v1.2.3
+
+**Newer encoded dryers are recognised by build number.** `6.3.667160` needs the
+handshake `6.0.644170` does, but detection matched that one version exactly.
+Build 644170 and later now switch by themselves.
+
+**The web page is sent gzipped, has a tab icon, and can be added as an app.**
 
 **Raw commands keep quoted text whole, and can load recipes.** The MQTT `cmd`
 topic and `/api/cmd` split their arguments on every comma, quotes or not, so a
