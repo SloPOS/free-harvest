@@ -12,5 +12,7 @@ idf_component_register(
     EMBED_TXTFILES "www/index.html"
     EMBED_FILES "www/img/idle.png" "www/img/freeze.png"
                 "www/img/dry.png" "www/img/heat.png"
+                "www/img/icon-180.png" "www/img/icon-192.png"
+                "www/img/icon-512.png" "www/manifest.webmanifest"
     REQUIRES hr_protocol nvs_flash esp_wifi esp_http_server esp_netif lwip esp_timer app_update esp_hw_support spiffs
 )

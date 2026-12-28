@@ -48,6 +48,14 @@ extern const uint8_t dry_png_start[] asm("_binary_dry_png_start");
 extern const uint8_t dry_png_end[] asm("_binary_dry_png_end");
 extern const uint8_t heat_png_start[] asm("_binary_heat_png_start");
 extern const uint8_t heat_png_end[] asm("_binary_heat_png_end");
+extern const uint8_t icon_180_png_start[] asm("_binary_icon_180_png_start");
+extern const uint8_t icon_180_png_end[] asm("_binary_icon_180_png_end");
+extern const uint8_t icon_192_png_start[] asm("_binary_icon_192_png_start");
+extern const uint8_t icon_192_png_end[] asm("_binary_icon_192_png_end");
+extern const uint8_t icon_512_png_start[] asm("_binary_icon_512_png_start");
+extern const uint8_t icon_512_png_end[] asm("_binary_icon_512_png_end");
+extern const uint8_t manifest_start[] asm("_binary_manifest_webmanifest_start");
+extern const uint8_t manifest_end[] asm("_binary_manifest_webmanifest_end");
 
 static hr_session_t *s_session;
 static hr_history_t *s_history;
@@ -1531,7 +1539,7 @@ static esp_err_t h_mqtt_post(httpd_req_t *req)
     return send_json(req, "{\"ok\":true}", 11);
 }
 
-/* GET /img/<name>.png -> embedded phase artwork (cached hard, never changes) */
+/* GET /img/<name>.png -> embedded artwork and app icons (cached hard, never changes) */
 static esp_err_t h_img(httpd_req_t *req)
 {
     const uint8_t *start = NULL, *end = NULL;
@@ -1540,6 +1548,9 @@ static esp_err_t h_img(httpd_req_t *req)
     else if (strstr(u, "freeze")) { start = freeze_png_start; end = freeze_png_end; }
     else if (strstr(u, "heat")) { start = heat_png_start; end = heat_png_end; }
     else if (strstr(u, "dry")) { start = dry_png_start; end = dry_png_end; }
+    else if (strstr(u, "icon-180")) { start = icon_180_png_start; end = icon_180_png_end; }
+    else if (strstr(u, "icon-192")) { start = icon_192_png_start; end = icon_192_png_end; }
+    else if (strstr(u, "icon-512")) { start = icon_512_png_start; end = icon_512_png_end; }
     if (start == NULL) {
         httpd_resp_set_status(req, "404 Not Found");
         return httpd_resp_send(req, NULL, 0);
@@ -1547,6 +1558,14 @@ static esp_err_t h_img(httpd_req_t *req)
     httpd_resp_set_type(req, "image/png");
     httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=31536000, immutable");
     return httpd_resp_send(req, (const char *)start, end - start);
+}
+
+/* GET /manifest.webmanifest -> name and icons for running the page as an app. */
+static esp_err_t h_manifest(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/manifest+json");
+    return httpd_resp_send(req, (const char *)manifest_start,
+                           manifest_end - manifest_start);
 }
 
 /* Captive-portal: redirect common probe URLs to the setup page. */
@@ -3098,6 +3117,7 @@ void hr_http_start(hr_session_t *session, hr_history_t *history)
     reg("/api/compat", HTTP_POST, h_compat_post);
     reg("/api/dryer/reboot", HTTP_POST, h_dryer_reboot);
     reg("/img/*", HTTP_GET, h_img);
+    reg("/manifest.webmanifest", HTTP_GET, h_manifest);
     /* Captive-portal probes (Android/Apple/Windows). */
     reg("/generate_204", HTTP_GET, h_redirect);
     reg("/hotspot-detect.html", HTTP_GET, h_redirect);

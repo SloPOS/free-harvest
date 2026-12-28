@@ -7,6 +7,13 @@
 <title>Free Harvest</title>
 <!-- The header leaf mark, inline so the adapter serves no extra request. -->
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M27 4C13 4 6 10 6 20c0 3 1 5 1 5s3-9 12-13c0 0-7 5-9 14 3 2 6 2 9 1 9-3 8-16 8-23z' fill='%23e5484d'/%3E%3Cpath d='M7 28c0-6 3-11 8-14' stroke='%23e5484d' stroke-width='2' stroke-linecap='round' fill='none' opacity='.75'/%3E%3C/svg%3E">
+<!-- Lets a phone or desktop open this as an app. Browsers offer their own
+     install button only over HTTPS; from plain HTTP it is added by hand. -->
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/img/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Free Harvest">
 <style>
   /*
    * Palettes. Dark is the default because the adapter is usually checked in a

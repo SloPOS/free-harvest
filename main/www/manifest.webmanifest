@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "Free Harvest",
+  "short_name": "Free Harvest",
+  "description": "Freeze dryer monitor and controls, served by the adapter on your own network.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0e1216",
+  "theme_color": "#0f1419",
+  "icons": [
+    {"src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
