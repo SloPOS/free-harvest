@@ -153,16 +153,9 @@ bool hr_batchstore_append(const hr_batch_t *b)
                  (unsigned)s_active);
     }
 
-    FILE *f = fopen(seg_path(s_active), "a");
-    if (f == NULL) {
-        ESP_LOGE(TAG, "append failed: %s", strerror(errno));
-        hr_capture_fs_leave();
-        return false;
-    }
-    int w = fprintf(f, "%s\n", line);
-    fclose(f);
-    hr_capture_fs_leave();
-    if (w <= 0) {
+    hr_capture_fs_leave(); /* before the append, which may have to remount */
+    if (!hr_capture_append_file(seg_path(s_active), line)) {
+        ESP_LOGE(TAG, "append failed; %s not recorded", b->name);
         return false;
     }
     ESP_LOGI(TAG, "batch recorded: %s, %us, %s", b->name,

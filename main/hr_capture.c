@@ -1,4 +1,5 @@
 #include "hr_capture.h"
+#include "hr_capstore.h"
 #include "hr_quiesce.h"
 
 #include "esp_timer.h"
@@ -13,6 +14,7 @@
 #include "freertos/task.h"
 
 #include <inttypes.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,7 +49,8 @@ static const char *TAG = "hr_capture";
  *
  * Four rather than the batch logbook's two: a rotation costs 25% of history
  * instead of 50%, so the retained window never drops below three quarters of
- * capacity - about 2MB, or roughly two full cycles.
+ * the log's budget - see hr_capstore.h for why that is half the partition and
+ * not all of it.
  */
 #define CAP_SEGMENTS 4
 
@@ -57,21 +60,6 @@ static const char *const k_seg[CAP_SEGMENTS] = {
     MOUNT "/frames.2.log",
     MOUNT "/frames.3.log",
 };
-
-/*
- * Held back from the segments so the filesystem is never driven to genuinely
- * full: SPIFFS becomes awkward to read or clear there, and the trend file
- * (~43KB) shares this partition and must always have room to be rewritten.
- */
-#define RESERVE_BYTES (128 * 1024)
-
-/*
- * When the log already on flash will not fit the budget, the per-segment
- * ceiling gives way before recorded frames do - but not below this floor,
- * or rotation would thrash.
- */
-#define SEG_MIN_BYTES  (64 * 1024)
-#define SEG_STEP_BYTES (4 * 1024)
 
 static bool s_ready;
 static SemaphoreHandle_t s_lock;
@@ -201,16 +189,6 @@ static size_t seg_size(unsigned i)
     return n;
 }
 
-/* What the whole set would occupy once every segment has reached the ceiling. */
-static size_t projected_set(const size_t *sz, size_t seg_max)
-{
-    size_t p = 0;
-    for (unsigned i = 0; i < CAP_SEGMENTS; i++) {
-        p += (sz[i] > seg_max) ? sz[i] : seg_max;
-    }
-    return p;
-}
-
 /*
  * Segments in age order: index 0 is the oldest surviving, CAP_SEGMENTS-1 is
  * the active one. The segment immediately after the active is the oldest,
@@ -255,22 +233,212 @@ static void seg_load(void)
     }
 }
 
+/* Work out the per-segment ceiling for what is on flash, dropping segments
+ * only if nothing else fits. */
+static void apply_budget(void)
+{
+    size_t   sz[CAP_SEGMENTS];
+    unsigned drop = 0;
+    for (unsigned i = 0; i < CAP_SEGMENTS; i++) {
+        sz[i] = seg_size(i);
+    }
+    const size_t budget = hr_capstore_budget(s_total);
+    s_seg_max = hr_capstore_fit(sz, CAP_SEGMENTS, s_seg, budget, &drop);
+    for (unsigned i = 0; i < CAP_SEGMENTS; i++) {
+        if (drop & (1u << i)) {
+            ESP_LOGW(TAG, "seg%u dropped (%u bytes): the log on flash "
+                          "overflows its %u budget",
+                     i, (unsigned)seg_size(i), (unsigned)budget);
+            remove(k_seg[i]);
+        }
+    }
+    s_used = seg_total_used();
+}
+
+/* Delete the oldest segment and make it the active one. Caller holds the
+ * lock. Returns the bytes that went. */
+static size_t rotate(void)
+{
+    unsigned next = (unsigned)((s_seg + 1u) % CAP_SEGMENTS);
+    size_t dropped = seg_size(next);
+    remove(k_seg[next]);
+    s_seg = (uint8_t)next;
+    s_seg_used = seg_size(next);
+    s_rotations++;
+    seg_save();
+    /* Also lets the ceiling recover once an oversized segment has gone. */
+    apply_budget();
+    ESP_LOGW(TAG, "capture rotated to seg%u; dropped %u bytes of the "
+                  "oldest frames (rotation %lu)",
+             next, (unsigned)dropped, s_rotations);
+    return dropped;
+}
+
+/* Delete the oldest segment that holds anything, but never the active one.
+ * Caller holds the lock. */
+static void drop_oldest(void)
+{
+    for (unsigned age = 0; age < CAP_SEGMENTS - 1; age++) {
+        unsigned i = seg_at(age);
+        size_t n = seg_size(i);
+        if (n > 0) {
+            remove(k_seg[i]);
+            s_used = seg_total_used();
+            ESP_LOGW(TAG, "seg%u dropped (%u bytes) to make room", i,
+                     (unsigned)n);
+            return;
+        }
+    }
+}
+
+static esp_err_t fs_register(bool format_if_mount_failed)
+{
+    esp_vfs_spiffs_conf_t conf = {
+        .base_path = MOUNT,
+        .partition_label = "capture",
+        /*
+         * Descriptors, and why this keeps growing.
+         *
+         * 2 starved the frame writer. 6 was enough until the logbook arrived,
+         * which added an append path AND a reader that holds a descriptor open
+         * for the whole streamed response - so two browsers each fetching
+         * /api/batches, plus the frame writer and a trend save, exceeded it and
+         * the trend save started failing with EIO.
+         *
+         * The failure mode is quiet: writes fail, reads still work, and nothing
+         * is obviously broken until a graph is missing. Budget generously.
+         */
+        .max_files = 12,
+        .format_if_mount_failed = format_if_mount_failed,
+    };
+    return esp_vfs_spiffs_register(&conf);
+}
+
+/*
+ * Unmount and mount again, which is the only way to get back descriptors that
+ * SPIFFS leaked on failed writes. Caller holds the lock and must NOT be inside
+ * the gate, or this would wait for itself.
+ *
+ * Never formats: a mount that fails here is left for the next boot to judge.
+ */
+static bool fs_remount(void *ctx)
+{
+    (void)ctx;
+    if (hr_quiesce_closing(&s_fs_gate)) {
+        return false; /* a shutdown is under way; leave it alone */
+    }
+    hr_quiesce_close(&s_fs_gate);
+    if (!fs_drain(xTaskGetTickCount() + pdMS_TO_TICKS(QUIESCE_MS))) {
+        hr_quiesce_reopen(&s_fs_gate);
+        ESP_LOGW(TAG, "remount put off: the filesystem is being read");
+        return false;
+    }
+    esp_vfs_spiffs_unregister("capture");
+    esp_err_t err = fs_register(false);
+    if (err != ESP_OK) {
+        s_ready = false;
+        ESP_LOGE(TAG, "remount failed: %s (capture log off until restart)",
+                 esp_err_to_name(err));
+    } else {
+        ESP_LOGW(TAG, "capture filesystem remounted");
+    }
+    hr_quiesce_reopen(&s_fs_gate);
+    return err == ESP_OK;
+}
+
+/* A write to this partition, with recovery. Caller holds the lock and is not
+ * inside the gate. */
+static bool store(hr_store_t *st, const char *what, const hr_store_ops_t *ops,
+                  void *ctx)
+{
+    hr_store_result_t r = hr_store_write(
+        st, ops, ctx, (uint32_t)(esp_timer_get_time() / 1000));
+    if (r == HR_STORE_MADE_ROOM || r == HR_STORE_REMOUNTED) {
+        ESP_LOGW(TAG, "%s: storage had jammed; writing again after %s", what,
+                 r == HR_STORE_MADE_ROOM ? "making room" : "a remount");
+    } else if (r == HR_STORE_FAILED) {
+        ESP_LOGE(TAG, "%s: write failed (errno %d) and recovery did not help",
+                 what, errno);
+    }
+    return hr_store_ok(r);
+}
+
+/* fclose() is where most of the data reaches flash, so its result counts. */
+static bool put_line(FILE *f, int *n, const char *fmt, ...)
+{
+    if (f == NULL) {
+        return false;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    *n = vfprintf(f, fmt, ap);
+    va_end(ap);
+    return (fclose(f) == 0) && *n > 0;
+}
+
+typedef struct {
+    uint32_t    t_ms;
+    const char *body;
+    int         n;
+} line_ctx_t;
+
+static bool line_write(void *ctx)
+{
+    line_ctx_t *l = ctx;
+    return put_line(fopen(k_seg[s_seg], "a"), &l->n, "%" PRIu32 "\t%s\n",
+                    l->t_ms, l->body);
+}
+
+/* Moves on to a new segment as well as freeing space: the active one may be
+ * what is damaged. */
+static void line_make_room(void *ctx)
+{
+    (void)ctx;
+    if (rotate() == 0) {
+        drop_oldest();
+    }
+}
+
 /*
  * Write one line to the active segment. Caller holds the lock and has already
  * rotated if needed.
  */
 static void emit(uint32_t t_ms, const char *body)
 {
-    FILE *f = fopen(k_seg[s_seg], "a");
-    if (f == NULL) {
-        return;
+    static hr_store_t st;
+    static const hr_store_ops_t ops = {line_write, line_make_room, fs_remount};
+    line_ctx_t l = {t_ms, body, 0};
+    if (store(&st, "frame log", &ops, &l)) {
+        s_used += (size_t)l.n;
+        s_seg_used += (size_t)l.n;
     }
-    int n = fprintf(f, "%" PRIu32 "\t%s\n", t_ms, body);
-    fclose(f);
-    if (n > 0) {
-        s_used += (size_t)n;
-        s_seg_used += (size_t)n;
+}
+
+static bool text_write(void *ctx)
+{
+    const char *const *a = ctx;
+    int n = 0;
+    return put_line(fopen(a[0], "a"), &n, "%s\n", a[1]);
+}
+
+static void text_make_room(void *ctx)
+{
+    (void)ctx;
+    drop_oldest();
+}
+
+bool hr_capture_append_file(const char *path, const char *line)
+{
+    static hr_store_t st;
+    static const hr_store_ops_t ops = {text_write, text_make_room, fs_remount};
+    if (s_lock == NULL ||
+        xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        return false;
     }
+    const char *a[2] = {path, line};
+    bool ok = s_ready && store(&st, "logbook", &ops, (void *)a);
+    xSemaphoreGive(s_lock);
+    return ok;
 }
 
 /* Emit the pending run summary, if any. Caller holds the lock. */
@@ -292,7 +460,12 @@ static void write_line_now(const write_msg_t *m)
     if (!s_ready) {
         return;
     }
-    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
+    /* Waits as long as it takes: this task has nothing else to do, the queue
+     * absorbs what arrives meanwhile, and hr_capture_dropped() counts anything
+     * it cannot. Giving up here lost the line without a trace. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_ready) {
+        xSemaphoreGive(s_lock);
         return;
     }
 
@@ -304,17 +477,7 @@ static void write_line_now(const write_msg_t *m)
     size_t need = strlen(m->body) + 16;
     /* A pending summary belongs with the frames it describes. */
     if (s_seg_max && s_seg_used + need > s_seg_max) {
-        unsigned next = (unsigned)((s_seg + 1u) % CAP_SEGMENTS);
-        size_t dropped = seg_size(next);
-        remove(k_seg[next]);
-        s_seg = (uint8_t)next;
-        s_seg_used = 0;
-        s_rotations++;
-        seg_save();
-        s_used = seg_total_used();
-        ESP_LOGW(TAG, "capture rotated to seg%u; dropped %u bytes of the "
-                      "oldest frames (rotation %lu)",
-                 next, (unsigned)dropped, s_rotations);
+        rotate();
     }
 
     /*
@@ -431,6 +594,47 @@ size_t hr_capture_trend_load(hr_trend_t *tr, uint32_t *last_elapsed)
     return n;
 }
 
+typedef struct {
+    const hr_trend_t *tr;
+    uint32_t          elapsed;
+    bool              cut_short; /* the series was reset under us */
+} trend_ctx_t;
+
+static bool trend_write(void *ctx)
+{
+    trend_ctx_t *c = ctx;
+    c->cut_short = false;
+    FILE *f = fopen(TRENDFILE, "wb");
+    if (f == NULL) {
+        return false;
+    }
+    bool   ok = true;
+    size_t n = hr_trend_count(c->tr);
+    for (size_t i = 0; i < n && ok; i++) {
+        hr_trend_point_t p;
+        if (!hr_trend_get(c->tr, i, &p)) {
+            /* A new run began. Nothing is wrong with the flash, so this must
+             * not set off recovery - that would cost a log segment. */
+            c->cut_short = true;
+            break;
+        }
+        trend_rec_t r;
+        r.elapsed_s = c->elapsed;
+        r.temp_raw_f = p.temp_raw_f;
+        r.temp_smooth_cf = p.temp_smooth_cf;
+        r.pressure_raw = p.pressure_raw;
+        ok = (fwrite(&r, sizeof(r), 1, f) == 1);
+    }
+    return (fclose(f) == 0) && ok;
+}
+
+static void trend_make_room(void *ctx)
+{
+    (void)ctx;
+    remove(TRENDFILE); /* about to be rewritten, and may be what is damaged */
+    drop_oldest();
+}
+
 /*
  * Persist the whole series in one truncating write.
  *
@@ -450,43 +654,18 @@ bool hr_capture_trend_save(const hr_trend_t *tr, uint32_t batch_elapsed_s)
     if (!s_ready || tr == NULL) {
         return false;
     }
-    size_t n = hr_trend_count(tr);
-    if (n == 0) {
+    if (hr_trend_count(tr) == 0) {
         return false;
     }
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
         s_trend_fails++;
         return false;
     }
-    bool ok = false;
-    FILE *f = fopen(TRENDFILE, "wb");
-    if (f != NULL) {
-        ok = true;
-        for (size_t i = 0; i < n && ok; i++) {
-            hr_trend_point_t p;
-            if (!hr_trend_get(tr, i, &p)) {
-                ok = false;
-                break;
-            }
-            trend_rec_t r;
-            r.elapsed_s = batch_elapsed_s;
-            r.temp_raw_f = p.temp_raw_f;
-            r.temp_smooth_cf = p.temp_smooth_cf;
-            r.pressure_raw = p.pressure_raw;
-            ok = (fwrite(&r, sizeof(r), 1, f) == 1);
-        }
-        if (fclose(f) != 0) {
-            ok = false;
-        }
-    } else {
-        /* Rate-limited rather than once-only: the first failure had one cause
-           and the next had another, and "once" hid the second. */
-        static unsigned n_warn;
-        if ((n_warn++ % 32) == 0) {
-            ESP_LOGE(TAG, "trend fopen(%s) failed: %s (errno %d)", TRENDFILE,
-                     strerror(errno), errno);
-        }
-    }
+    static hr_store_t st;
+    static const hr_store_ops_t ops = {trend_write, trend_make_room,
+                                       fs_remount};
+    trend_ctx_t c = {tr, batch_elapsed_s, false};
+    bool ok = s_ready && store(&st, "graph", &ops, &c) && !c.cut_short;
     if (ok) {
         s_trend_writes++;
     } else {
@@ -558,9 +737,10 @@ void hr_capture_init(void)
         ESP_LOGE(TAG, "could not create write queue; capture log disabled");
         return;
     }
-    /* 4096 is enough here and only here: this task exists precisely so that
-       nothing else has to carry the VFS/newlib file-I/O stack depth. */
-    if (xTaskCreate(writer_task, "cap_write", 4096, NULL, 3, NULL) != pdPASS) {
+    /* This task exists precisely so that nothing else has to carry the
+       VFS/newlib file-I/O stack depth. 4096 covered that; the rest is for
+       fs_remount(), which can run underneath a write. */
+    if (xTaskCreate(writer_task, "cap_write", 6144, NULL, 3, NULL) != pdPASS) {
         ESP_LOGE(TAG, "could not start writer task; capture log disabled");
         return;
     }
@@ -572,25 +752,7 @@ void hr_capture_init(void)
 
 void hr_capture_mount_now(void)
 {
-    esp_vfs_spiffs_conf_t conf = {
-        .base_path = MOUNT,
-        .partition_label = "capture",
-        /*
-         * Descriptors, and why this keeps growing.
-         *
-         * 2 starved the frame writer. 6 was enough until the logbook arrived,
-         * which added an append path AND a reader that holds a descriptor open
-         * for the whole streamed response - so two browsers each fetching
-         * /api/batches, plus the frame writer and a trend save, exceeded it and
-         * the trend save started failing with EIO.
-         *
-         * The failure mode is quiet: writes fail, reads still work, and nothing
-         * is obviously broken until a graph is missing. Budget generously.
-         */
-        .max_files = 12,
-        .format_if_mount_failed = true,
-    };
-    esp_err_t err = esp_vfs_spiffs_register(&conf);
+    esp_err_t err = fs_register(true);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "mount failed: %s (capture log disabled)",
                  esp_err_to_name(err));
@@ -604,9 +766,6 @@ void hr_capture_mount_now(void)
     seg_load();
     s_seg_used = seg_size(s_seg);
     s_used = seg_total_used();
-    s_seg_max = (s_total > RESERVE_BYTES)
-                    ? (s_total - RESERVE_BYTES) / CAP_SEGMENTS
-                    : 0;
 
     /*
      * Migrate a pre-rotation single file into segment 0 rather than orphaning
@@ -627,77 +786,14 @@ void hr_capture_mount_now(void)
     /*
      * ENFORCE THE TOTAL BUDGET.
      *
-     * Four segments at s_seg_max fit the partition by construction. A segment
-     * can still arrive OVERSIZED - a migrated pre-rotation frames.log is
-     * bigger than any single segment - and one of those breaks the invariant:
-     * on this partition an oversized segment plus three full ones comes to
-     * 3,045,533 bytes against a 2,884,241 capacity.
-     *
-     * That overflow is silent. SPIFFS starts refusing writes and emit() has no
-     * way to report it, so frames would simply stop appearing - the exact
-     * failure this rotation work exists to remove.
-     *
-     * Checking only the ACTIVE segment is not enough: a rotation moves off an
-     * oversized segment while leaving it in the set, so it survives as history
-     * and the overflow arrives later, on a boot that looks healthy.
-     *
-     * So: project the set at its EVENTUAL largest. Every segment reaches
-     * s_seg_max before the rotation comes round to delete it, and an oversized
-     * one stays oversized - so each contributes max(current, s_seg_max), not
-     * its size today. Projecting only the active segment's growth is what
-     * makes an overflow look safe right up until it happens: with one 980KB
-     * segment and three empty ones the set looks fine, and only becomes an
-     * overflow once the empty ones fill.
-     *
-     * While that projection exceeds the budget, drop the biggest non-active
-     * segment. Only acts when there is a real risk, and says what it dropped.
+     * A segment can arrive OVERSIZED: migrated from the single-file log, or
+     * written by a version that let the log fill the partition. Checking only
+     * the active one is not enough - a rotation moves off an oversized segment
+     * while leaving it in the set, and the overflow arrives later, on a boot
+     * that looks healthy - so hr_capstore_fit() projects the whole set at its
+     * EVENTUAL largest.
      */
-    size_t sz[CAP_SEGMENTS];
-    for (unsigned i = 0; i < CAP_SEGMENTS; i++) {
-        sz[i] = seg_size(i);
-    }
-    const size_t budget = (s_total > RESERVE_BYTES) ? s_total - RESERVE_BYTES
-                                                    : 0;
-
-    /*
-     * Lowering the ceiling costs future headroom. Deleting a segment costs
-     * frames already recorded - which may be the run the user is about to
-     * download. So the ceiling gives way first, all the way to its floor.
-     */
-    if (s_seg_max && projected_set(sz, s_seg_max) > budget) {
-        size_t was = s_seg_max;
-        while (s_seg_max > SEG_MIN_BYTES &&
-               projected_set(sz, s_seg_max) > budget) {
-            s_seg_max -= SEG_STEP_BYTES;
-        }
-        ESP_LOGW(TAG, "per-segment ceiling lowered %u -> %u to fit the log "
-                      "already on flash; nothing dropped",
-                 (unsigned)was, (unsigned)s_seg_max);
-    }
-
-    /*
-     * Only when the files themselves overflow the budget - which no ceiling
-     * can fix - does recorded data have to go, oldest first.
-     */
-    while (s_seg_max && projected_set(sz, s_seg_max) > budget) {
-        int    biggest = -1;
-        size_t biggest_sz = 0;
-        for (unsigned i = 0; i < CAP_SEGMENTS; i++) {
-            if (i != s_seg && sz[i] > biggest_sz) {
-                biggest_sz = sz[i];
-                biggest = (int)i;
-            }
-        }
-        if (biggest < 0 || biggest_sz == 0) {
-            break;
-        }
-        remove(k_seg[biggest]);
-        sz[biggest] = 0;
-        ESP_LOGW(TAG, "seg%d dropped (%u bytes): even at the smallest ceiling "
-                      "the log on flash overflows the %u budget",
-                 biggest, (unsigned)biggest_sz, (unsigned)budget);
-        s_used = seg_total_used();
-    }
+    apply_budget();
 
     s_ready = true;
     ESP_LOGI(TAG, "capture log ready: %u bytes used of %u, seg%u active, "
@@ -841,6 +937,8 @@ void hr_capture_shutdown(void)
     hr_quiesce_close(&s_fs_gate);
     bool locked = s_lock != NULL &&
                   xSemaphoreTake(s_lock, pdMS_TO_TICKS(QUIESCE_MS)) == pdTRUE;
+    /* Again: a remount that was under way will have reopened it. */
+    hr_quiesce_close(&s_fs_gate);
     bool drained = fs_drain(deadline);
     s_ready = false;
 
@@ -941,15 +1039,18 @@ void *hr_capture_open(void)
     if (!s_ready) {
         return NULL;
     }
+    /* Make any pending run visible before the caller reads the log. Before
+     * entering the gate, because this write may need to remount. */
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(500)) == pdTRUE) {
+        if (s_ready) {
+            flush_run();
+        }
+        xSemaphoreGive(s_lock);
+    }
     /* Held for the whole download - every read() and the close() are inside
      * the filesystem - and released by hr_capture_close(). */
     if (!hr_capture_fs_enter()) {
         return NULL;
-    }
-    /* Make any pending run visible before the caller reads the log. */
-    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(500)) == pdTRUE) {
-        flush_run();
-        xSemaphoreGive(s_lock);
     }
 
     cap_reader_t *r = calloc(1, sizeof(*r));

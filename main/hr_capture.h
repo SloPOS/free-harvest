@@ -107,6 +107,14 @@ void hr_capture_shutdown(void);
 bool hr_capture_fs_enter(void);
 void hr_capture_fs_leave(void);
 
+/*
+ * Append `line` and a newline to a file on the capture partition, recovering
+ * the filesystem if it has jammed - see hr_capstore.h - by giving up the
+ * oldest part of the frame log. Blocks on flash. Do NOT call it between
+ * hr_capture_fs_enter() and _leave(): recovery waits for the gate to empty.
+ */
+bool hr_capture_append_file(const char *path, const char *line);
+
 /* Reformat the partition. Destroys the capture log, the trend and the
  * logbook - the recovery path when SPIFFS refuses writes with EIO while
  * still reporting free space. */

@@ -28,6 +28,12 @@ static const char *TAG = "hr_reboot";
 static atomic_bool s_pending;
 static const char *s_why;
 static uint32_t    s_delay_ms;
+static void (*s_last_save)(void);
+
+void hr_reboot_set_last_save(void (*fn)(void))
+{
+    s_last_save = fn;
+}
 
 /*
  * The shutdown order, and why it is this order:
@@ -36,10 +42,11 @@ static uint32_t    s_delay_ms;
  *     via a shutdown handler, and a connected station being stopped raises
  *     WIFI_EVENT_STA_DISCONNECTED - which hr_wifi's handler would otherwise
  *     answer by re-enabling the setup AP and reconnecting, mid-teardown.
- *  2. The capture filesystem is quiesced and unmounted - bounded wait, and
+ *  2. The graph is saved, while there is still a filesystem to save it to.
+ *  3. The capture filesystem is quiesced and unmounted - bounded wait, and
  *     left mounted if it is still busy; see hr_capture_shutdown(). A capture
  *     that never mounted is a no-op there.
- *  3. esp_restart().
+ *  4. esp_restart().
  */
 static void reboot_now(void)
 {
@@ -48,6 +55,9 @@ static void reboot_now(void)
     }
     ESP_LOGW(TAG, "restarting: %s", s_why ? s_why : "requested");
     hr_wifi_prepare_restart();
+    if (s_last_save != NULL) {
+        s_last_save();
+    }
     hr_capture_shutdown();
     esp_restart();
 }

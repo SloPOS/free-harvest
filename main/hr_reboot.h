@@ -24,4 +24,10 @@
  */
 void hr_reboot_request(const char *why, uint32_t delay_ms);
 
+/*
+ * Called on the way down, while the capture filesystem is still mounted, to
+ * save anything held only in RAM. Runs on the restart task. Must be bounded.
+ */
+void hr_reboot_set_last_save(void (*fn)(void));
+
 #endif /* HR_REBOOT_H */
