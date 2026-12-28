@@ -15,6 +15,8 @@
 
 #include "hr_protocol.h"
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -377,18 +379,54 @@ hr_cmd_class_t hr_cmd_classify(const char *verb);
 bool hr_session_send_safe(hr_session_t *s, const char *verb);
 
 /*
+ * Why hr_session_send_config() will not send these arguments, as text for the
+ * user, or NULL if there is no such objection. Today that is one rule: a batch
+ * name (SETBNAME) may not contain a comma, quoted or not.
+ */
+const char *hr_session_config_refusal(const char *verb, const char *args);
+
+/*
  * Send a command with a pre-formatted argument string (comma-separated fields,
  * no verb, no CR), allowed only if the verb classifies as HR_CMD_SAFE or
  * HR_CMD_CONFIG. `args` may be NULL/empty for verb-only. Refuses (sends
- * nothing, returns false) for UNKNOWN/hardware verbs. The frame sent is
- * "VERB,args\r" (or "VERB\r" when args is empty).
+ * nothing, returns false) for UNKNOWN/hardware verbs, and for the recipe
+ * verbs, which go through hr_session_send_recipe(). Fields go out
+ * space-separated; a field written in double quotes is kept whole, commas
+ * included. The frame sent is "VERB f1 f2 ...\r" (or "VERB\r"). Also refuses
+ * whatever hr_session_config_refusal() names a reason for.
  */
+bool hr_session_send_config(hr_session_t *s, const char *verb,
+                            const char *args);
+
 /* Send an already-formed frame verbatim. For payloads the field
  * builder would corrupt - see hr_recipe_build(). */
 bool hr_session_send_raw(hr_session_t *s, const char *frame);
 
-bool hr_session_send_config(hr_session_t *s, const char *verb,
-                            const char *args);
+/*
+ * Send SENDCANDY or SENDCUSTOM from a raw command path. `args` is the recipe
+ * payload, quoted or not: "4,70,...,NAME,0,". It is parsed with
+ * hr_recipe_parse() and rebuilt by hr_recipe_build() with a counter from
+ * `next_counter`, so the frame is identical to one sent from the recipe
+ * editor. `next_counter` is called only once the payload has passed every
+ * check (taking a counter costs a flash write). Refuses (sends nothing) on a
+ * bad payload, the start flag set, or a counter of 0. `why`, if not NULL,
+ * receives a short reason.
+ */
+bool hr_session_send_recipe(hr_session_t *s, const char *verb,
+                            const char *args, uint32_t (*next_counter)(void),
+                            const char **why);
+
+/*
+ * The first half of the above, for a caller that holds a lock around the
+ * session: checks the payload, takes the counter and writes the frame to
+ * `out`, sending nothing. Returns its length, 0 if refused. The counter is a
+ * flash write, and the USB RX task waits on the session lock for every frame,
+ * so take the lock only for the hr_session_send_raw() that follows.
+ */
+#define HR_SESSION_RECIPE_FRAME 320
+size_t hr_session_build_recipe(const char *verb, const char *args,
+                               uint32_t (*next_counter)(void),
+                               char *out, size_t cap, const char **why);
 
 #ifdef __cplusplus
 }

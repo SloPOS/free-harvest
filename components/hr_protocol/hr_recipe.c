@@ -1,6 +1,7 @@
 #include "hr_recipe.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -172,6 +173,88 @@ const char *hr_recipe_err_str(hr_recipe_err_t e)
     case HR_RECIPE_BAD_FIELDS:    return "wrong field count or a value out of range";
     default:                      return "unknown";
     }
+}
+
+hr_family_t hr_recipe_family_of_verb(const char *verb)
+{
+    if (verb == NULL) {
+        return (hr_family_t)0;
+    }
+    if (strcmp(verb, "SENDCANDY") == 0) {
+        return HR_FAM_CANDY;
+    }
+    if (strcmp(verb, "SENDCUSTOM") == 0) {
+        return HR_FAM_CUSTOM;
+    }
+    return (hr_family_t)0;
+}
+
+hr_recipe_err_t hr_recipe_parse(hr_family_t family, const char *payload,
+                                hr_recipe_t *r, bool *start)
+{
+    if (r == NULL || start == NULL || payload == NULL) {
+        return HR_RECIPE_BAD_FIELDS;
+    }
+    memset(r, 0, sizeof(*r));
+    *start = false;
+    uint8_t want = hr_recipe_numerics(family);
+    if (want == 0) {
+        return HR_RECIPE_BAD_FAMILY;
+    }
+
+    /* Strip one pair of surrounding quotes. A quote anywhere else has no
+     * escape on this wire, so it is refused rather than guessed at. */
+    char csv[256];
+    size_t n = strlen(payload);
+    if (n >= 2 && payload[0] == '"' && payload[n - 1] == '"') {
+        payload++;
+        n -= 2;
+    }
+    if (n >= sizeof(csv) || memchr(payload, '"', n) != NULL) {
+        return HR_RECIPE_BAD_FIELDS;
+    }
+    memcpy(csv, payload, n);
+    csv[n] = '\0';
+    if (n > 0 && csv[n - 1] == ',') {
+        csv[n - 1] = '\0'; /* the builder's trailing comma */
+    }
+
+    /* Exactly want numerics, the name, then the start flag. */
+    char *p = csv;
+    for (uint8_t i = 0; i < want; i++) {
+        char *end = NULL;
+        long long v = strtoll(p, &end, 10);
+        if (end == p || *end != ',' || v < INT32_MIN || v > INT32_MAX) {
+            return HR_RECIPE_BAD_FIELDS;
+        }
+        r->num[i] = (int32_t)v;
+        p = end + 1;
+    }
+    r->nnum = want;
+
+    char *comma = strchr(p, ',');
+    if (comma == NULL) {
+        return HR_RECIPE_BAD_FIELDS;
+    }
+    size_t name_len = (size_t)(comma - p);
+    if (name_len >= sizeof(r->name)) {
+        return HR_RECIPE_BAD_NAME;
+    }
+    memcpy(r->name, p, name_len);
+    r->name[name_len] = '\0';
+
+    const char *flag = comma + 1;
+    if (strcmp(flag, "0") == 0) {
+        *start = false;
+    } else if (strcmp(flag, "1") == 0) {
+        *start = true;
+    } else {
+        return HR_RECIPE_BAD_FIELDS; /* missing, extra fields, or not 0/1 */
+    }
+
+    r->family = family;
+    r->used = true;
+    return hr_recipe_validate(r);
 }
 
 /* ---- extra-dry learning ------------------------------------------------ */

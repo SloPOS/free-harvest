@@ -876,7 +876,7 @@
       <div class="pill">build <span id="dryer-fw">—</span></div>
       <button id="compat644170" class="ghost" style="margin-top:10px">6.0.644170 handshake: —</button>
       <div id="compatstatus" class="notice"></div>
-      <div class="hint">A dryer on build 6.0.644170 answers the identity query
+      <div class="hint">A dryer on build 644170 or later answers the identity query
         once and then sends no telemetry. Switching this on makes the adapter
         introduce itself the way the genuine one does — <code>UNIQUE lH</code>,
         and re-asking for the name, configuration and a status frame every
@@ -2348,8 +2348,12 @@ function addBatchNameField(){
   inp.id="cfbname";
   inp.maxLength=24;
   inp.placeholder="e.g. Strawberries";
+  var st=document.createElement("div");
+  st.id="cfbnamestatus";
+  st.setAttribute("role","alert");
   wrap.appendChild(lab);
   wrap.appendChild(inp);
+  wrap.appendChild(st);
   $("#cfbody").appendChild(wrap);
 }
 
@@ -2724,6 +2728,8 @@ $("#rawsend").addEventListener("click",()=>
 $("#bnamesave").addEventListener("click",async()=>{
   const v=$("#bname").value.trim();
   if(!v){ note($("#bnamestatus"),"Enter a name first","bad"); return; }
+  /* Refused in firmware too - see hr_session_config_refusal(). */
+  if(v.includes(",")){ note($("#bnamestatus"),"Batch names cannot contain a comma","bad"); return; }
   sendCmd("SETBNAME", v, $("#bnamestatus"));
 });
 $("#dryerreboot").addEventListener("click",async()=>{
@@ -3504,6 +3510,13 @@ $("#cfyes").addEventListener("click", async ()=>{
   const p = pendingAction;
   /* Read the name BEFORE closeConfirm() tears the dialog down. */
   const bname = $("#cfbname") ? $("#cfbname").value.trim() : "";
+  /* The firmware refuses a comma. Say so while the name can still be fixed,
+     rather than start an unnamed batch. */
+  if(bname.includes(",")){
+    note($("#cfbnamestatus"),"Batch names cannot contain a comma","bad");
+    $("#cfbname").focus();
+    return;
+  }
   closeConfirm();
   /*
    * Name first, then start. If naming fails the batch still starts - a run

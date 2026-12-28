@@ -1,5 +1,6 @@
 #include "hr_mqtt.h"
 #include "hr_http.h"
+#include "hr_recipe.h"
 
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -294,6 +295,11 @@ static void handle_cmd(const char *topic, int topic_len, const char *data,
             ESP_LOGW(TAG, "MQTT SETBNAME refused: control is disabled");
             return;
         }
+        const char *refusal = hr_session_config_refusal("SETBNAME", buf);
+        if (refusal != NULL) {
+            ESP_LOGW(TAG, "MQTT SETBNAME '%s' refused: %s", buf, refusal);
+            return;
+        }
         bool ok = hr_session_send_config(s_session, "SETBNAME", buf);
         ESP_LOGI(TAG, "MQTT SETBNAME '%s' -> %s", buf, ok ? "sent" : "refused");
         return;
@@ -316,6 +322,26 @@ static void handle_cmd(const char *topic, int topic_len, const char *data,
      */
     if (hr_cmd_classify(verb) != HR_CMD_SAFE && !hr_http_control_enabled()) {
         ESP_LOGW(TAG, "MQTT cmd '%s' refused: control is disabled", verb);
+        return;
+    }
+    /*
+     * Recipe verbs: everything after the first comma is the recipe payload,
+     * "4,70,...,NAME,0,". It is rebuilt by the recipe editor's builder
+     * rather than split into fields, which would load a different recipe.
+     * CONFIG verbs, so the control switch above already applies.
+     */
+    if (hr_recipe_family_of_verb(verb) != 0) {
+        /* The counter is taken inside, only for a payload that passed. */
+        const char *why = NULL;
+        bool ok = hr_session_send_recipe(s_session, verb, args,
+                                         hr_http_next_seq, &why);
+        ESP_LOGW(TAG, "MQTT recipe '%s' '%s' -> %s (%s)", verb,
+                 args ? args : "", ok ? "sent" : "refused", why);
+        return;
+    }
+    const char *refusal = hr_session_config_refusal(verb, args);
+    if (refusal != NULL) {
+        ESP_LOGW(TAG, "MQTT cmd '%s' args '%s' refused: %s", verb, args, refusal);
         return;
     }
     bool ok = hr_session_send_config(s_session, verb, args);

@@ -105,6 +105,26 @@ size_t hr_recipe_build(const hr_recipe_t *r, bool start, uint32_t counter,
 
 const char *hr_recipe_err_str(hr_recipe_err_t e);
 
+/*
+ * The family a recipe verb loads: SENDCANDY -> candy, SENDCUSTOM -> custom.
+ * 0 for anything else, including SENDBATCH and SENDSCIENCE, whose payloads
+ * are not mapped.
+ */
+hr_family_t hr_recipe_family_of_verb(const char *verb);
+
+/*
+ * Read a recipe payload back into a recipe - the inverse of the quoted part
+ * of hr_recipe_build():
+ *
+ *     "4,70,140,150,160,300,7200,300,CANDY,0,"
+ *
+ * The surrounding quotes are optional; one trailing comma is accepted, as the
+ * builder writes it. `start` receives the start-now flag. The result has been
+ * through hr_recipe_validate(), so it is safe to hand to hr_recipe_build().
+ */
+hr_recipe_err_t hr_recipe_parse(hr_family_t family, const char *payload,
+                                hr_recipe_t *r, bool *start);
+
 /* ---- extra-dry learning ------------------------------------------------ */
 
 /*
