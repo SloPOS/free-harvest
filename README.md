@@ -547,7 +547,7 @@ your PC:
 bash test/run_tests.sh
 ```
 
-**About 10,600 checks across 18 suites.** Covers frame parsing, stream reassembly,
+**About 10,800 checks across 19 suites.** Covers frame parsing, stream reassembly,
 frame building, the command allow-list, telemetry decoding, phase detection, URL
 decoding, JSON output, the batch logbook, the trend store, the 6.0.644170
 decoder, the Wi-Fi no-IP watchdog and the dryer's file protocol.
