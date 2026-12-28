@@ -234,15 +234,15 @@ static void on_inbound(const hr_frame_t *f, void *user)
     hr_http_notify(seq);
 
     /*
-     * 6.0.644170 answers a bare UNIQUE with this UID and then says nothing
-     * useful ever again - it wants the tagged handshake before it will talk.
-     * The dryer names its own build here, so detect it and switch rather than
+     * Build 644170 and later answer a bare UNIQUE with this UID and then say
+     * nothing useful ever again - they want the tagged handshake first. The
+     * dryer names its own build here, so detect it and switch rather than
      * asking the owner to know. Only when nobody has chosen already, so a
      * deliberate "off" is not undone on the next UID.
      */
     if (strcmp(f->verb, "UID") == 0) {
         const char *fw = hr_frame_field(f, 2);
-        if (fw != NULL && strcmp(fw, "6.0.644170") == 0 &&
+        if (hr_session_fw_needs_compat(fw) &&
             !hr_compat_644170() && !hr_compat_explicit()) {
             s_compat_auto_req = true;
         }
@@ -586,14 +586,14 @@ void app_main(void)
                 s_hello_step = 0;
             }
             /*
-             * Auto-detected 6.0.644170. Done here rather than in the RX
-             * callback because it writes NVS; hr_compat_set_644170() then
+             * Auto-detected build 644170 or later. Done here rather than in
+             * the RX callback because it writes NVS; hr_compat_set_644170() then
              * marks the choice explicit, so this fires once and a later
              * manual "off" is respected.
              */
             if (s_compat_auto_req) {
                 s_compat_auto_req = false;
-                ESP_LOGW(TAG, "dryer reports 6.0.644170: enabling the encoded "
+                ESP_LOGW(TAG, "dryer build needs it: enabling the encoded "
                               "handshake automatically - override in "
                               "Settings > Debug");
                 hr_compat_set_644170(true);

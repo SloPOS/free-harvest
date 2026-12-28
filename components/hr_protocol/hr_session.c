@@ -176,6 +176,24 @@ void hr_session_set_compat(hr_session_t *s, bool unique_tag, bool reask)
     s->compat.reask = reask;
 }
 
+/* First dryer build known to need the tagged handshake. */
+#define HR_COMPAT_MIN_BUILD 644170L
+
+bool hr_session_fw_needs_compat(const char *fw_version)
+{
+    int major = 0;
+    int model = 0;
+    long build = 0;
+    int used = 0;
+    if (fw_version == NULL ||
+        sscanf(fw_version, "%3d.%3d.%9ld%n", &major, &model, &build,
+               &used) != 3 ||
+        fw_version[used] != '\0') {
+        return false;
+    }
+    return major == 6 && build >= HR_COMPAT_MIN_BUILD;
+}
+
 void hr_session_set_cloud(hr_session_t *s, bool registered, bool cloud)
 {
     if (s == NULL) {

@@ -305,6 +305,17 @@ void hr_session_set_wifi(hr_session_t *s, int link, int rssi,
  */
 void hr_session_set_compat(hr_session_t *s, bool unique_tag, bool reask);
 
+/*
+ * Does this dryer firmware, as named in UID field 2, need the handshake above?
+ *
+ * The version reads "6.<model>.<build>": the middle number follows the
+ * machine, not the software, so only the build says which protocol to expect.
+ * 641041 is plaintext; 644170 and 667160 (seen as 6.3.667160) need the tagged
+ * handshake. Builds from 644170 up are assumed to as well. Anything that is
+ * not a complete 6.x.y version returns false.
+ */
+bool hr_session_fw_needs_compat(const char *fw_version);
+
 /* Override the GOTIT ack payload. */
 void hr_session_set_ack_payload(hr_session_t *s, const char *payload);
 
